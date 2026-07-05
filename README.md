@@ -13,6 +13,14 @@ Dieses README beschreibt den technischen Aufbau des Codes; die
 Anleitung/Manual richtet sich an Anwender und erklärt jede Funktion im
 Detail.
 
+## 🖼️ Screenshots
+
+![Virenscanner Deutsch](screenshots/virenscan-de.webp)
+
+![Virenscanner englisch](screenshots/virenscan-en.webp)
+
+---
+
 ## Starten
 
 ```bash
