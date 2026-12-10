@@ -1,0 +1,49 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "virenscanner"
+dynamic = ["version"]
+description = "Grafische Oberfläche für ClamAV unter Linux (PyQt6)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "GPL-3.0-only" }
+authors = [{ name = "Jürg Rechsteiner", email = "info@computer-experte.ch" }]
+keywords = ["antivirus", "clamav", "virus", "scanner", "pyqt6", "linux"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: GNU General Public License v3 (GPLv3)",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Security",
+]
+dependencies = ["PyQt6"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.urls]
+Homepage = "https://computer-experte.ch"
+
+[project.gui-scripts]
+virenscanner = "virenscan_app.main:main"
+
+[tool.setuptools]
+packages = ["virenscan_app", "virenscan_app.ui", "virenscan_app.lang",
+            "virenscan_app.help", "virenscan_app.resources",
+            "virenscan_app.resources.filemanager"]
+
+[tool.setuptools.dynamic]
+version = { attr = "virenscan_app.__version__" }
+
+[tool.setuptools.package-data]
+"virenscan_app.lang" = ["*.json"]
+"virenscan_app.help" = ["*.md"]
+"virenscan_app.resources" = ["*.svg"]
+"virenscan_app.resources.filemanager" = ["*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

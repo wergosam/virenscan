@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: Jürg Rechsteiner
 """Tab CACHE: Übersicht & Bereinigung von Browser-/App-/Entwickler-Caches."""
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
@@ -7,7 +9,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..i18n import tr
-from ..theme import TEXT3, BG3
+from .. import theme as th
 from ..cache_defs import ALL_CACHE_DEFS, GROUP_KEYS, LEFT_GROUPS, RIGHT_GROUPS
 from ..workers import CacheSizeWorker, CacheCleanWorker
 
@@ -22,7 +24,7 @@ class CacheTabMixin:
 
         # Info-Banner
         info = QLabel(tr("cache.info"))
-        info.setStyleSheet(f"font-size:12px; color:{TEXT3}; background:{BG3}; "
+        info.setStyleSheet(f"font-size:12px; color:{th.TEXT3}; background:{th.BG3}; "
                            f"border-radius:6px; padding:8px 12px;")
         info.setWordWrap(True); lay.addWidget(info)
 
@@ -59,10 +61,12 @@ class CacheTabMixin:
                     row = QHBoxLayout()
                     cb = QCheckBox(label)
                     cb.setStyleSheet("font-size:12px;")
+                    cb.setToolTip(tr("tip.cache_item", path=path))
                     self.cache_checks[key] = cb
                     row.addWidget(cb); row.addStretch()
                     sl = QLabel("…"); sl.setObjectName("status_warn")
                     sl.setFixedWidth(70); sl.setAlignment(Qt.AlignmentFlag.AlignRight)
+                    sl.setToolTip(tr("tip.cache_size"))
                     self.cache_size_lbls[key] = sl
                     row.addWidget(sl); gl.addLayout(row)
                 col.addWidget(grp)
@@ -79,6 +83,10 @@ class CacheTabMixin:
         sel_none = QPushButton(tr("cache.btn_select_none"))
         clean_btn = QPushButton(tr("cache.btn_clean")); clean_btn.setObjectName("danger")
         ref_btn   = QPushButton(tr("cache.btn_refresh"))
+        sel_all.setToolTip(tr("tip.cache_select_all"))
+        sel_none.setToolTip(tr("tip.cache_select_none"))
+        clean_btn.setToolTip(tr("tip.cache_clean"))
+        ref_btn.setToolTip(tr("tip.cache_refresh"))
         sel_all.clicked.connect( lambda: [cb.setChecked(True)  for cb in self.cache_checks.values()])
         sel_none.clicked.connect(lambda: [cb.setChecked(False) for cb in self.cache_checks.values()])
         clean_btn.clicked.connect(self._clean_selected_caches)

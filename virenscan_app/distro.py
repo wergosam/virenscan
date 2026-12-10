@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: Jürg Rechsteiner
 """Distributions-Erkennung, Paket-Tabellen und Werkzeug-Prüfung."""
+import os
 import re
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -12,7 +16,7 @@ def detect_distro() -> dict:
     checks = [
         ("/etc/debian_version",   "Debian/Ubuntu", "apt",    ["apt","install","-y"]),
         ("/etc/fedora-release",   "Fedora",         "dnf",    ["dnf","install","-y"]),
-        ("/etc/arch-release",     "Arch Linux",     "pacman", ["pacman","-Syu","--noconfirm"]),
+        ("/etc/arch-release",     "Arch Linux",     "pacman", ["pacman","-S","--needed","--noconfirm"]),
         ("/etc/opensuse-release", "openSUSE",       "zypper", ["zypper","install","-y"]),
         ("/etc/gentoo-release",   "Gentoo",         "emerge", ["emerge"]),
         ("/etc/alpine-release",   "Alpine",         "apk",    ["apk","add"]),
@@ -32,6 +36,16 @@ def detect_distro() -> dict:
         return {"name":"NixOS","pm":None,"install_cmd":[],"detected":True,
                 "note": tr("distro.nixos_note")}
 
+    # Atomic/Immutable-Systeme: dnf/zypper schreiben dort nicht ins Root-System.
+    if Path("/run/ostree-booted").exists():          # Silverblue, Kinoite, Bazzite, …
+        return {"name": os_release.get("PRETTY_NAME", "Fedora Atomic"), "pm": None,
+                "install_cmd": [], "detected": True, "atomic": True,
+                "note": tr("distro.atomic_ostree_note")}
+    if os_release.get("ID", "").lower() in ("opensuse-microos", "opensuse-aeon", "opensuse-kalpa"):
+        return {"name": os_release.get("PRETTY_NAME", "openSUSE MicroOS"), "pm": None,
+                "install_cmd": [], "detected": True, "atomic": True,
+                "note": tr("distro.atomic_microos_note")}
+
     for path, name, pm, cmd in checks:
         if Path(path).exists():
             return {"name":name,"pm":pm,"install_cmd":cmd,"detected":True,"note":""}
@@ -44,11 +58,22 @@ def detect_distro() -> dict:
     if any(x in combo for x in ["debian","ubuntu","mint","pop","elementary","kali","mx"]):
         return {"name":name,"pm":"apt",   "install_cmd":["apt","install","-y"],          "detected":True,"note":""}
     if any(x in combo for x in ["fedora","rhel","centos","rocky","alma"]):
-        return {"name":name,"pm":"dnf",   "install_cmd":["dnf","install","-y"],          "detected":True,"note":""}
-    if any(x in combo for x in ["arch","manjaro","endeavour","garuda"]):
-        return {"name":name,"pm":"pacman","install_cmd":["pacman","-Syu","--noconfirm"], "detected":True,"note":""}
+        # RHEL und Nachbauten liefern ClamAV nur über EPEL (Fedora selbst nicht)
+        epel = did in ("rhel", "centos", "rocky", "almalinux", "ol")
+        return {"name":name,"pm":"dnf",   "install_cmd":["dnf","install","-y"],          "detected":True,"note":"",
+                "epel": epel}
+    if any(x in combo for x in ["arch","manjaro","endeavour","garuda","artix","cachyos"]):
+        return {"name":name,"pm":"pacman","install_cmd":["pacman","-S","--needed","--noconfirm"], "detected":True,"note":""}
     if any(x in combo for x in ["suse","opensuse"]):
         return {"name":name,"pm":"zypper","install_cmd":["zypper","install","-y"],       "detected":True,"note":""}
+
+    # Letzter Ausweg: anhand vorhandener Paketmanager-Programme entscheiden
+    for pm, cmd in (("pacman", ["pacman","-S","--needed","--noconfirm"]),
+                    ("apt",    ["apt","install","-y"]),
+                    ("dnf",    ["dnf","install","-y"]),
+                    ("zypper", ["zypper","install","-y"])):
+        if shutil.which(pm):
+            return {"name": name, "pm": pm, "install_cmd": cmd, "detected": True, "note": ""}
 
     return {"name":name or tr("distro.unknown"),"pm":None,"install_cmd":[],"detected":False,"note":""}
 
@@ -57,7 +82,7 @@ PACKAGES = {
     "apt": {
         "clamscan":    "clamav",
         "clamdscan":   "clamav-daemon",
-        "freshclam":   "clamav",
+        "freshclam":   "clamav-freshclam",
         "clamd":       "clamav-daemon",
         "clamtk":      "clamtk",
         "curl":        "curl",
@@ -135,6 +160,54 @@ PACKAGES = {
         "notify-send": "x11-libs/libnotify",
     },
 }
+
+def split_missing_packages(pm: str, tool_status: dict[str, dict]) -> tuple[list[str], list[str]]:
+    """Ordnet fehlende Werkzeuge ihren Paketen zu.
+    Rückgabe: (Pflicht-Pakete, optionale Pakete) – ohne Duplikate; ein Paket,
+    das Pflicht ist, steht nie zusätzlich bei den optionalen."""
+    pkg_map = PACKAGES.get(pm, {})
+    required: list[str] = []
+    optional: list[str] = []
+    for tool, info in tool_status.items():
+        if info.get("found"):
+            continue
+        pkg = pkg_map.get(tool)
+        if not pkg:
+            continue
+        target = required if info.get("required") else optional
+        if pkg not in target:
+            target.append(pkg)
+    optional = [p for p in optional if p not in required]
+    return required, optional
+
+
+def build_install_argv(distro: dict, required: list[str], optional: list[str] | None = None) -> list[str]:
+    """Baut den Installationsbefehl (ohne pkexec/sudo-Präfix) als ``sh -c``-Aufruf.
+
+    - Pflichtpakete werden zuerst in EINEM Aufruf installiert; ihr Ergebnis
+      bestimmt den Rückgabewert.
+    - Optionale Pakete werden einzeln installiert. Ein falscher Paketname
+      bricht so nie die Installation der Pflichtpakete ab.
+    - Unter apt wird vorher die Paketliste aktualisiert (sonst scheitert die
+      Installation auf frischen Systemen mit "Paket nicht gefunden").
+    """
+    optional = optional or []
+    base = " ".join(shlex.quote(x) for x in distro["install_cmd"])
+    lines: list[str] = []
+    if distro.get("pm") == "apt":
+        lines.append("apt update")           # Fehler hier sind nicht fatal
+    if distro.get("epel"):
+        lines.append("dnf install -y epel-release || true")   # RHEL/Rocky/Alma: ClamAV liegt in EPEL
+    if required:
+        lines.append(f"{base} {' '.join(shlex.quote(p) for p in required)}")
+        lines.append("rc=$?")
+    else:
+        lines.append("rc=0")
+    for pkg in optional:
+        lines.append(f"{base} {shlex.quote(pkg)} || true")
+    lines.append('exit "$rc"')
+    return ["sh", "-c", "\n".join(lines)]
+
 
 # key -> {cmd, required, group}
 # Anzeigename & Beschreibung kommen aus den Sprachdateien (tool.<key>.name / .desc),

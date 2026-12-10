@@ -1,0 +1,10 @@
+[Nemo Action]
+Name=Mit Virenscanner prüfen
+Name[en]=Scan with Virus Scanner
+Comment=Ausgewählte Dateien und Ordner mit ClamAV prüfen
+Comment[en]=Scan the selected files and folders with ClamAV
+Exec=@EXEC@ --scan %F
+Icon-Name=virenscanner
+Selection=any
+Extensions=any;
+Quote=double

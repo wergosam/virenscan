@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: Jürg Rechsteiner
 """
 Vollständige Definition aller möglichen Cache-Einträge.
 
@@ -11,6 +13,7 @@ und technischen Pfadangaben und werden daher bewusst NICHT übersetzt – sie
 sind in beiden Sprachen identisch lesbar. Übersetzt werden nur die
 Gruppenüberschriften (siehe GROUP_KEYS / lang/*.json unter "cache_group.*").
 """
+import shutil
 from pathlib import Path
 
 ALL_CACHE_DEFS: list[tuple[str, str, "Path | None", bool]] = [
@@ -83,17 +86,15 @@ ALL_CACHE_DEFS: list[tuple[str, str, "Path | None", bool]] = [
      Path.home()/".cargo/registry",                                 False),
     ("go",        "🐹  Go  (~/.cache/go-build)",
      Path.home()/".cache/go-build",                                 False),
-    ("docker",    "🐋  Docker  (~/.docker)",
-     Path.home()/".docker",                                         False),
     # ── Paket-Manager ─────────────────────────────────────────
-    ("flatpak",   "📦  Flatpak  (~/.var/app – Cache)",
+    ("flatpak",   "📦  Flatpak  (~/.var/app/*/cache)",
      Path.home()/".var/app",                                        False),
-    ("snap",      "📦  Snap  (~/snap – Cache)",
+    ("snap",      "📦  Snap  (~/snap/*/common/.cache)",
      Path.home()/"snap",                                            False),
     # ── Kommunikation & Multimedia ────────────────────────────
-    ("zoom",      "📹  Zoom  (~/.zoom)",
+    ("zoom",      "📹  Zoom  (~/.zoom/logs)",
      Path.home()/".zoom",                                           False),
-    ("teams",     "📹  MS Teams  (~/.config/Microsoft/Microsoft Teams)",
+    ("teams",     "📹  MS Teams  (Cache-Ordner in ~/.config/Microsoft/Microsoft Teams)",
      Path.home()/".config/Microsoft/Microsoft Teams",               False),
     ("discord",   "💬  Discord  (~/.config/discord/Cache)",
      Path.home()/".config/discord/Cache",                           False),
@@ -124,7 +125,7 @@ GROUP_KEYS = {
     "jetbrains": "dev", "pip": "dev",
     "npm": "dev", "yarn": "dev",
     "gradle": "dev", "maven": "dev",
-    "cargo": "dev", "go": "dev", "docker": "dev",
+    "cargo": "dev", "go": "dev",
     "flatpak": "pm", "snap": "pm",
     "zoom": "comm", "teams": "comm",
     "discord": "comm", "slack": "comm",
@@ -136,3 +137,55 @@ GROUP_KEYS = {
 # Anzeigereihenfolge der Gruppen, aufgeteilt auf zwei Spalten
 LEFT_GROUPS  = ["general", "browser", "comm"]
 RIGHT_GROUPS = ["dev", "pm", "gaming"]
+
+
+# ──────────────────────────────────────────────────────────────
+# Was genau gelöscht wird
+# ──────────────────────────────────────────────────────────────
+# Bei den meisten Einträgen ist der angegebene Pfad selbst ein reiner
+# Cache-Ordner – dort wird sein Inhalt gelöscht. Bei Flatpak und Snap
+# enthält der Basisordner aber auch Konfiguration und Nutzdaten der Apps
+# (~/.var/app/<app>/{config,data,…}). Gelöscht werden dort deshalb nur die
+# Cache-Unterordner jeder App.
+
+# Einträge, bei denen der Basisordner auch Anmeldedaten/Einstellungen enthält:
+# gelöscht werden nur diese Unterordner (relativ zum Basisordner).
+SUBDIR_TARGETS: dict[str, tuple[str, ...]] = {
+    "teams": ("Cache", "Code Cache", "GPUCache", "blob_storage"),
+    "zoom":  ("logs",),
+}
+
+
+def cache_targets(key: str, path: "Path | None") -> list[Path]:
+    """Liefert die Ordner, deren INHALT beim Bereinigen gelöscht wird."""
+    if path is None or not path.exists():
+        return []
+    try:
+        if key == "flatpak":     # ~/.var/app/<app>/cache
+            return sorted(p for p in path.glob("*/cache") if p.is_dir())
+        if key == "snap":        # ~/snap/<snap>/common/.cache
+            return sorted(p for p in path.glob("*/common/.cache") if p.is_dir())
+    except OSError:
+        return []
+    if key in SUBDIR_TARGETS:
+        return [path / sub for sub in SUBDIR_TARGETS[key] if (path / sub).is_dir()]
+    return [path]
+
+
+def clean_directory_contents(directory: Path) -> None:
+    """Löscht den Inhalt eines Ordners, nicht den Ordner selbst.
+    Symlinks werden entfernt, aber nie verfolgt."""
+    for child in directory.iterdir():
+        if child.is_symlink() or not child.is_dir():
+            try:
+                child.unlink()
+            except Exception:
+                pass
+        else:
+            shutil.rmtree(child, ignore_errors=True)
+
+
+def clean_cache_entry(key: str, path: "Path | None") -> None:
+    """Bereinigt einen Cache-Eintrag (ohne den allgemeinen ~/.cache)."""
+    for target in cache_targets(key, path):
+        clean_directory_contents(target)

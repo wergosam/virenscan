@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: Jürg Rechsteiner
 """Tab HILFE: zeigt die mitgelieferte Bedienungsanleitung direkt in der App –
 als Markdown gerendert, in der jeweils aktiven UI-Sprache (Deutsch/Englisch).
 Die Quelltexte liegen in help/de.md bzw. help/en.md und werden auch für die

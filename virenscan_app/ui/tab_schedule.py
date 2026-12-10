@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: Jürg Rechsteiner
 """Tab ZEITPLAN: Geplante Scans via systemd User-Timer
 (~/.config/systemd/user/virenscan-*.timer + *.service)."""
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -13,8 +14,15 @@ from PyQt6.QtWidgets import (
 )
 
 from ..i18n import tr
-from ..theme import TEXT3, BG3
+from .. import theme as th
 from ..icons import apply_browse_icon
+from ..integration import default_exec_argv
+from ..system_utils import (
+    _unit_name_for_target, _systemd_quote, _systemd_text,
+    _systemd_user_available, _cron_available, _cron_daemon_running,
+    _cron_schedule, _cron_command, _cron_add, _cron_remove, _cron_list,
+    _crontab_read, _crontab_write,
+)
 
 
 class ScheduleTabMixin:
@@ -27,7 +35,7 @@ class ScheduleTabMixin:
         lay = QVBoxLayout(w); lay.setContentsMargins(16,16,16,16); lay.setSpacing(12)
 
         info = QLabel(tr("schedule.info"))
-        info.setStyleSheet(f"font-size:12px; color:{TEXT3}; background:{BG3}; "
+        info.setStyleSheet(f"font-size:12px; color:{th.TEXT3}; background:{th.BG3}; "
                            f"border-radius:6px; padding:10px;")
         info.setWordWrap(True); lay.addWidget(info)
 
@@ -35,9 +43,11 @@ class ScheduleTabMixin:
         grp_existing = QGroupBox(tr("schedule.active_group"))
         ge_lay = QVBoxLayout(grp_existing); ge_lay.setContentsMargins(10,16,10,10)
         self.schedule_list = QListWidget(); self.schedule_list.setMaximumHeight(130)
+        self.schedule_list.setToolTip(tr("tip.sched_list"))
         ge_lay.addWidget(self.schedule_list)
         ref_btn = QPushButton(tr("schedule.btn_refresh"))
         ref_btn.clicked.connect(self._refresh_schedule_list)
+        ref_btn.setToolTip(tr("tip.sched_refresh"))
         ge_lay.addWidget(ref_btn)
         lay.addWidget(grp_existing)
 
@@ -47,8 +57,10 @@ class ScheduleTabMixin:
 
         self.sched_target = QLineEdit(str(Path.home() / "Downloads"))
         self.sched_target.setPlaceholderText(tr("schedule.target_placeholder"))
+        self.sched_target.setToolTip(tr("tip.sched_target"))
         browse_btn = QPushButton(); browse_btn.setObjectName("browse"); browse_btn.setFixedSize(44, 44)
         apply_browse_icon(browse_btn, icon_size=35)
+        browse_btn.setToolTip(tr("tip.browse_folder"))
 
         def _sched_browse():
             dialog = QFileDialog(self, tr("schedule.dialog_pick_folder"), self.sched_target.text())
@@ -77,10 +89,12 @@ class ScheduleTabMixin:
             ("hourly",      "schedule.interval_hourly"),
         ]:
             self.sched_interval.addItem(tr(label_key), userData=key)
+        self.sched_interval.setToolTip(tr("tip.sched_interval"))
         gn_lay.addRow(tr("schedule.row_interval"), self.sched_interval)
 
         self.sched_hour = QSpinBox(); self.sched_hour.setRange(0,23); self.sched_hour.setValue(2)
         self.sched_hour.setSuffix(tr("schedule.hour_suffix"))
+        self.sched_hour.setToolTip(tr("tip.sched_hour"))
         gn_lay.addRow(tr("schedule.row_hour"), self.sched_hour)
 
         lay.addWidget(grp_new)
@@ -90,6 +104,8 @@ class ScheduleTabMixin:
         create_btn.clicked.connect(self._create_schedule)
         del_btn = QPushButton(tr("schedule.btn_delete")); del_btn.setObjectName("danger")
         del_btn.clicked.connect(self._delete_schedule)
+        create_btn.setToolTip(tr("tip.sched_create"))
+        del_btn.setToolTip(tr("tip.sched_delete"))
         btn_row.addWidget(create_btn); btn_row.addStretch(); btn_row.addWidget(del_btn)
         lay.addLayout(btn_row)
         lay.addStretch()
@@ -101,9 +117,20 @@ class ScheduleTabMixin:
         self.schedule_list.clear()
         timer_dir = Path.home() / ".config" / "systemd" / "user"
         timers = sorted(timer_dir.glob("virenscan-*.timer")) if timer_dir.exists() else []
-        if not timers:
+        cron_entries: list[tuple[str, str]] = []
+        if _cron_available():
+            try:
+                cron_entries = _cron_list(_crontab_read())
+            except Exception:
+                cron_entries = []
+        if not timers and not cron_entries:
             self.schedule_list.addItem(tr("schedule.empty"))
             return
+        cron_status = tr("schedule.active") if _cron_daemon_running() else tr("schedule.inactive")
+        for name, sched in cron_entries:
+            item = QListWidgetItem(f"  {name}  [cron {sched}, {cron_status}]")
+            item.setData(Qt.ItemDataRole.UserRole, f"cron:{name}")
+            self.schedule_list.addItem(item)
         for t in timers:
             try:
                 r = subprocess.run(
@@ -136,25 +163,40 @@ class ScheduleTabMixin:
             on_cal = "hourly"
 
         # Eindeutiger Name
-        safe_target = target.replace("/","_").strip("_")
-        name        = f"virenscan-{safe_target[:40]}"
+        name     = _unit_name_for_target(target)
+        # Der Scan läuft über "virenscanner --headless-scan": Ausschlüsse, Whitelist, Quarantäne
+        # mit Metadaten, Verlauf und Meldungen gelten dann wie in der Oberfläche.
+        scan_argv = [*default_exec_argv(), "--headless-scan", target]
+
+        # Kein systemd (z. B. Artix/OpenRC, Devuan, Void) -> cron
+        if not _systemd_user_available():
+            if not _cron_available():
+                self.terminal.append_line(tr("schedule.err_no_backend")); return
+            try:
+                command = _cron_command(scan_argv)
+                _crontab_write(_cron_add(_crontab_read(), name, _cron_schedule(key, hour), command))
+                self.terminal.append_line(tr("schedule.created_cron", name=name))
+                self.terminal.append_line(tr("schedule.created_detail", target=target, interval=choice_txt, hour=f"{hour:02d}"))
+                if not _cron_daemon_running():
+                    self.terminal.append_line(tr("schedule.cron_not_running"))
+                self._refresh_schedule_list()
+            except Exception as ex:
+                self.terminal.append_line(tr("schedule.create_error", error=ex))
+            return
+
         timer_dir   = Path.home() / ".config" / "systemd" / "user"
         timer_dir.mkdir(parents=True, exist_ok=True)
 
-        scanner = shutil.which("clamscan") or "clamscan"
-        infected = self.infected_dir
-        logfile  = str(Path.home() / ".local" / "share" / f"{name}.log")
-
         service_content = (
             "[Unit]\n"
-            f"Description=Virenscanner – {target}\n\n"
+            f"Description=Virenscanner – {_systemd_text(target)}\n\n"
             "[Service]\n"
             "Type=oneshot\n"
-            f"ExecStart={scanner} -r --move={infected} --log={logfile} {target}\n"
+            "ExecStart=" + " ".join(_systemd_quote(a) for a in scan_argv) + "\n"
         )
         timer_content = (
             "[Unit]\n"
-            f"Description=Virenscanner Timer – {target}\n\n"
+            f"Description=Virenscanner Timer – {_systemd_text(target)}\n\n"
             "[Timer]\n"
             f"OnCalendar={on_cal}\n"
             "Persistent=true\n\n"
@@ -177,11 +219,20 @@ class ScheduleTabMixin:
         if not item: return
         fp   = item.data(Qt.ItemDataRole.UserRole)
         if not fp: return
-        stem = Path(fp).stem
+        is_cron = str(fp).startswith("cron:")
+        stem = str(fp)[5:] if is_cron else Path(fp).stem
         reply = QMessageBox.question(self, tr("schedule.confirm_delete_title"),
             tr("schedule.confirm_delete_body", name=stem),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
         if reply != QMessageBox.StandardButton.Yes: return
+        if is_cron:
+            try:
+                _crontab_write(_cron_remove(_crontab_read(), stem))
+                self.terminal.append_line(tr("schedule.deleted", name=stem))
+                self._refresh_schedule_list()
+            except Exception as ex:
+                self.terminal.append_line(tr("schedule.delete_error", error=ex))
+            return
         try:
             subprocess.run(["systemctl","--user","disable","--now",f"{stem}.timer"], timeout=5)
             timer_dir = Path.home() / ".config" / "systemd" / "user"

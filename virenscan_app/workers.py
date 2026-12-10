@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: Jürg Rechsteiner
 """Hintergrund-Threads: Scan-Prozesse, Cache-Größenermittlung, Cache-Löschung."""
 import re
 import shutil
@@ -8,6 +10,50 @@ from pathlib import Path
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from .i18n import tr
+from .cache_defs import cache_targets, clean_cache_entry
+
+
+# ──────────────────────────────────────────────────────────────
+# DiagnoseWorker – Systemdaten sammeln, ohne die Oberfläche zu blockieren
+# ──────────────────────────────────────────────────────────────
+
+class DiagnoseWorker(QThread):
+    done = pyqtSignal(str)
+
+    def __init__(self, infected_dir: str, parent=None):
+        super().__init__(parent)
+        self.infected_dir = infected_dir
+
+    def run(self):
+        try:
+            from .diagnose import collect_report
+            self.done.emit(collect_report(self.infected_dir))
+        except Exception as ex:
+            self.done.emit(f"Diagnostics failed: {ex}")
+
+
+# ──────────────────────────────────────────────────────────────
+# ScriptWorker – Befehl mit Root-Rechten, ohne die Oberfläche zu blockieren
+# ──────────────────────────────────────────────────────────────
+
+class ScriptWorker(QThread):
+    """Führt einen Befehl aus (z. B. pkexec sh -c …) und meldet Exit-Code und Ausgabe.
+    Während der Passwortdialog offen ist, bleibt die Oberfläche bedienbar."""
+    done = pyqtSignal(int, str)
+
+    def __init__(self, argv: list[str], timeout: int = 180, parent=None):
+        super().__init__(parent)
+        self.argv = argv
+        self.timeout = timeout
+
+    def run(self):
+        try:
+            r = subprocess.run(self.argv, capture_output=True, text=True, timeout=self.timeout)
+            self.done.emit(r.returncode, ((r.stdout or "") + (r.stderr or "")).strip())
+        except subprocess.TimeoutExpired:
+            self.done.emit(124, "timeout")
+        except OSError as ex:
+            self.done.emit(127, str(ex))
 
 
 # ──────────────────────────────────────────────────────────────
@@ -176,9 +222,14 @@ class CacheSizeWorker(QThread):
         p = self.path or (Path.home() / ".cache")
         if not p.exists():
             return "—"
+        targets = cache_targets(self.key, p) if self.path else [p]
+        if not targets:
+            return "0"
         try:
-            r = subprocess.run(["du","-sh",str(p)], capture_output=True, text=True, timeout=15)
-            return r.stdout.split()[0] if r.returncode == 0 else "?"
+            r = subprocess.run(["du", "-chs", *map(str, targets)],
+                               capture_output=True, text=True, timeout=15)
+            lines = r.stdout.strip().splitlines()
+            return lines[-1].split()[0] if lines else "?"
         except Exception:
             return "?"
 
@@ -237,14 +288,7 @@ class CacheCleanWorker(QThread):
                     self.log_line.emit(tr("cache.not_present_skipped", key=key))
                     continue
                 try:
-                    for child in path.iterdir():
-                        if child.is_dir():
-                            shutil.rmtree(child, ignore_errors=True)
-                        else:
-                            try:
-                                child.unlink()
-                            except Exception:
-                                pass
+                    clean_cache_entry(key, path)
                     self.log_line.emit(tr("cache.cleaned", key=key))
                 except Exception as ex:
                     self.log_line.emit(tr("cache.clean_error", key=key, error=ex))

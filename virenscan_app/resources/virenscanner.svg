@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <title>Virenscanner</title>
+  <path d="M64 8 108 24v38c0 28-18 48-44 58C38 110 20 90 20 62V24z" fill="#b91c1c"/>
+  <path d="M64 8 108 24v38c0 28-18 48-44 58z" fill="#991b1b"/>
+  <path d="M42 64l16 16 30-32" fill="none" stroke="#ffffff" stroke-width="10"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

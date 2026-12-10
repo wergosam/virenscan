@@ -50,7 +50,26 @@ python3 -m virenscan_app
 ```
 
 The `virenscan_app/` folder must be in the same directory as
-`virenscan.py`.
+`virenscan.py`. If the program is installed (`pip install .` or as a
+package), the command `virenscanner` is enough.
+
+**Command line:**
+
+| Call | Effect |
+|---|---|
+| `virenscanner` | normal start |
+| `virenscanner PATH…` | starts, opens the SCAN tab and fills in the path |
+| `virenscanner --scan PATH…` | scans the files and folders immediately (this is how the right-click menu works) |
+| `virenscanner --scan -- -odd.txt` | `--` ends the options, for file names starting with `-` |
+| `virenscanner --headless-scan PATH…` | scans without a window (this is how scheduled scans work); exit code 0 = clean, 1 = findings, 2 = error |
+| `virenscanner --install-integration` | sets up the right-click menu (see SETTINGS tab) |
+| `virenscanner --remove-integration` | removes it again |
+| `virenscanner --version` | shows the version |
+
+Paths may also be given as `file://` addresses. Remote addresses (`smb://`,
+`sftp://` …) are rejected because only local files can be scanned. Paths given
+explicitly may be outside the home folder (e.g. a USB stick under
+`/run/media/…`). Qt's own options such as `-platform xcb` are passed on to Qt.
 
 ## 3. First-Time Setup
 
@@ -71,16 +90,32 @@ missing (`clamscan` or `freshclam`) – a setup window appears first:
 
 From top to bottom:
 
-- **Header**: app name, version, and on the right the current scanner
-  status (green = ClamAV found, red = not found).
-- **Info tiles**: four short tips (update signatures, clear cache
-  first, quick vs. full scan, infected files).
-- **Tab bar**: the nine work areas (see below).
+- **Header**: app name and, on the right, the current scanner status
+  (green = ClamAV found, red = not found). The version is shown in the
+  ABOUT tab.
+- **Tab bar**: the ten work areas (see below). Hovering over a tab shows a
+  short explanation and its keyboard shortcut; every button and input
+  field has such a hint as well.
 - **Terminal**: shows the raw output of `clamscan`/`freshclam` in
   real time, colour-coded. Only visible on the SCAN and CACHE tabs,
-  each with its own separate terminal content.
+  each with its own separate terminal content. A divider (dots) between
+  the tab area and the terminal can be dragged with the mouse to give
+  more room to the output or to the tab. The program remembers the split
+  separately for SCAN and CACHE.
 - **Status bar**: current quarantine path (left) and scan status
   (right, e.g. READY / RUNNING / CLEAN / INFECTED).
+
+**Keyboard shortcuts:**
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+1` … `Ctrl+9` | Tabs 1 to 9 (UPDATE, CACHE, SCAN, QUARANTINE, HISTORY, SCHEDULE, WHITELIST, SETTINGS, HELP) |
+| `Ctrl+0` | ABOUT tab |
+| `F1` | Help |
+| `Ctrl+Q` | Quit |
+
+On exit the program saves the window size, the last opened tab and the
+divider position; the next start looks exactly as you left it.
 
 ## 5. UPDATE Tab
 
@@ -89,7 +124,10 @@ From top to bottom:
 | **Virus signatures** | Shows the age of the ClamAV database and updates it via `freshclam` through the **"Update virus signatures now"** button. A scan with outdated signatures won't catch new malware – update before every important scan. |
 | **ClamAV Daemon** | `clamd` runs as a background service and makes repeated scans significantly faster (signatures stay loaded in memory). "Check daemon status" shows the current state, "Start daemon" enables it via `systemctl`. |
 | **Autostart** | Creates an entry under `~/.config/autostart/` so the scanner launches automatically at login (it opens, but does not scan automatically unless "auto-update on start" is enabled in Settings). |
+| **Diagnostics** | Creates a report about system, ClamAV tools, signatures, configuration, services, privileges (pkexec/sudo/polkit), SELinux/AppArmor, schedules and quarantine and points out typical problems. The report contains no user names and can be copied to the clipboard with one click – handy for bug reports. |
 | **Check installation** | Lists every program the scanner uses (ClamAV, network tools, package managers, system tools) with status, path, and version. If something is missing, a **"Repair"** button appears to install it specifically. Required programs (shown in bold as "missing!") block scanning; optional ones don't. |
+
+During a signature update the program briefly stops a running freshclam service (it would otherwise lock the database), takes the database folder's owner from the folder itself and lets a running daemon reload the new signatures automatically.
 
 ## 6. CACHE Tab
 
@@ -134,9 +172,15 @@ Nine predefined scan types plus a custom path:
 - **CLEAR** only clears the display (has no effect on logs on disk).
 
 At the end a summary appears (files scanned, infected files, errors,
-duration), plus – if enabled in Settings – a desktop notification.
-Infected files are automatically moved to the quarantine folder, not
-deleted.
+duration), plus – if enabled in Settings – a message. Infected files are
+automatically moved to the quarantine folder, not deleted.
+
+If infected files are found, a **result window** opens with the count, the duration
+and a list of findings (file, detection name, new location in quarantine). The
+“Open quarantine” button jumps straight to the QUARANTINE tab. The **message**
+appears as a tray message if the desktop supports a tray icon, otherwise as a
+normal desktop notification. The tray menu (right-click the icon) shows the window
+and starts a quick scan of the downloads.
 
 **Root privileges:** the scanner only requests `sudo`/`pkexec` **when**
 the current user cannot read the chosen path (e.g. system folders like
@@ -145,8 +189,15 @@ the current user cannot read the chosen path (e.g. system folders like
 ## 8. QUARANTINE Tab
 
 Shows every file a scan has identified as infected and moved, along
-with its size and original folder.
+with its size, detection name and original location. The files are
+readable only by you and not executable; the folder deliberately lives
+outside Downloads and is never scanned.
 
+- **Restore**: moves the file back to its original location (for false
+  positives). Existing files are never overwritten. Afterwards you can add
+  the file to the whitelist.
+- **Restore to…**: restores into a folder of your choice (also for files
+  with unknown origin, e.g. from older versions).
 - **Open folder**: opens the quarantine folder in your file manager.
 - **Delete selected** / **Delete all**: permanently removes the files
   (with a confirmation prompt). There's no trash bin for this – once
@@ -173,7 +224,21 @@ graphical session / the user is logged in).
    `~/.config/systemd/user/` and enables it immediately
    (`systemctl --user enable --now`).
 
-Results of scheduled scans automatically show up in the HISTORY tab.
+The timer starts **`virenscanner --headless-scan`**, i.e. the scan without a window – with
+the same rules as in the interface: exclusions and the whitelist apply, findings go to
+quarantine with all details (and can be restored there), and root privileges are never
+requested. The result is saved as a log (`virenscan_sched_…`) in the HISTORY tab.
+Optionally the program reports it by desktop message, **webhook** or **e-mail**
+(SETTINGS tab); by default only for findings or errors.
+
+**Without systemd** (e.g. Artix, Devuan, Void) the program adds an entry to the user's
+**crontab** instead (marked `# virenscan:`; other entries are left untouched). A missed
+run is not made up for there, and the cron service has to be running.
+
+Schedules created with older versions still call `clamscan` directly; exclusions and
+quarantine details do not apply to them. Deleting and recreating them switches to the
+new procedure.
+
 The **"Active timers"** list lets you check the status
 (active/inactive) and delete a timer again.
 
@@ -183,24 +248,101 @@ Add paths or file patterns that get skipped on **every** scan – useful
 for known false positives (e.g. Wine prefixes, virtual machines,
 certain game installation folders).
 
-- A full **folder path** is passed as `--exclude-dir`.
-- A **pattern** like `*.tmp` is passed as `--exclude`.
+Three kinds of entries:
 
-Changes are saved immediately to `~/.config/virenscan/whitelist.txt`
-and take effect from the next scan onward.
+| Entry | Example | Effect |
+|---|---|---|
+| **Folder** | `/home/me/VMs` | the folder and everything below it is skipped (but not look-alike neighbours such as `VMs2`) |
+| **File** | `/home/me/big.iso` | exactly this file is skipped |
+| **Pattern** | `\.iso$` | regular expressions matched against the path |
+
+ClamAV does **not** understand wildcards like `*.iso` – the program refuses them and
+shows the correct notation (`\.iso$`). A path that does not exist right now (e.g. an
+unplugged drive) is saved with a warning and shown dimmed. A tooltip on each entry
+tells what kind it is.
+
+**Skip folder names everywhere:** below it is a list of folder names that are skipped
+in every scan, wherever they are (e.g. `node_modules`, `.git`, `venv`, `dist`,
+`build`). This speeds up scans because such developer folders are huge and rarely
+contain malware. A tick means “is skipped”. **Unticking** makes the name get scanned
+again – sensible for `dist` or `build`, for example, since malware can hide there
+too. Your own names (also partial paths such as `Downloads/old`) can be added and
+removed again; wildcards are not allowed in folder names. A name only matches
+folders called **exactly** that (`env` does not skip `environment`).
+
+The whitelist is saved immediately to `~/.config/virenscan/whitelist.txt`, the folder
+names to `config.json`; both apply from the next scan onward.
 
 ## 12. SETTINGS Tab
 
 | Area | Description |
 |---|---|
-| **Paths** | Location of the quarantine folder (default: `~/Downloads/infected_files`). |
-| **Behavior** | Toggle the desktop notification after a scan; auto-update signatures on startup if the database is older than X days; threshold for the signature-age warning shown in the UPDATE tab. |
+| **Paths** | Location of the quarantine folder (default: `~/.local/share/virenscan/quarantine`). |
+| **Behavior** | Toggle the message after a scan; show or hide the tray icon; auto-update signatures on startup if the database is older than X days; threshold for the signature-age warning shown in the UPDATE tab. |
 | **Language** | Switches the entire interface between German and English immediately – no restart needed. The choice is saved and loaded automatically next time. |
+| **Theme** | Light, dark or matching the desktop (“System”, default). The change applies immediately, no restart needed. |
+| **Notifications for scheduled scans** | Webhook URL (JSON via POST, e.g. Gotify, Slack, Mattermost, Discord, Home Assistant), e-mail recipients (sent through the `sendmail` program, e.g. msmtp or postfix) and the option to report only findings or errors. “Send test message” checks the entries immediately; invalid entries are rejected on saving. |
+| **File manager** | Sets up or removes the right-click entry “Scan with Virus Scanner” for Dolphin (KDE), Nemo (Cinnamon), Nautilus (GNOME) and Caja (MATE). Only file managers that are actually installed are considered. The entry scans the selected files and folders immediately. Nautilus and Caja only know local files and may need a restart (`nautilus -q`). For Thunar and others: create a custom action with the command `virenscanner --scan %F`. |
 | **Log rotation** | Scan logs older than the configured number of days are automatically deleted on startup (default: 30 days). The button also triggers cleanup immediately. |
 
 Changes to paths/behavior/log rotation only take effect after clicking
 **"Save settings"**. The language, however, switches instantly on
 selection.
+
+### Real-time protection
+
+Real-time protection checks files as soon as they are created or opened in watched
+folders – not only during a scan. It uses ClamAV's on-access scanner `clamonacc`,
+which the program sets up as a system service of its own, `virenscanner-onaccess`.
+The service runs with root privileges (the kernel's file monitoring requires that)
+and needs the ClamAV daemon `clamd`.
+
+**Status display:** The status bar at the bottom shows “🛡 Real-time protection is
+active” (green), “… is off”, “… not set up”, “… is starting” or “… error” (red). The
+same display is at the top of the REAL-TIME PROTECTION area in the settings. It is
+refreshed every 20 seconds.
+
+**Turning on:** tick “Enable real-time protection”. The program first checks that
+systemd, `clamonacc` and a running `clamd` with a `LocalSocket` entry exist and
+otherwise names what is missing. Then it shows the two files it creates
+(`/etc/virenscanner/onaccess.conf` and the service file) – only after your
+confirmation and the password prompt is anything written. Your `clamd.conf` is left
+untouched. If the password prompt is cancelled, nothing changes.
+
+**Turning off:** untick it. The service is stopped and no longer started at boot; its
+files stay for later. “Remove service” deletes them too.
+
+**Configuring** (REAL-TIME PROTECTION area):
+
+| Setting | Meaning |
+|---|---|
+| **Watched folders** | including subfolders. Default is the Downloads folder. The whole system (“/”) is refused, as is the quarantine. Whitelist folders below watched folders are excluded. |
+| **On a detection** | “Move to quarantine” (restorable) or “Only report” (the file stays; nothing is ever deleted). |
+| **Largest file checked** | larger files are not checked (default 25 MB). |
+| **Additional options** | for advanced users, one line per option. Only known `OnAccess…` options with a fitting value are allowed (e.g. `OnAccessMaxThreads 8`); everything else is rejected. |
+
+“Apply” saves the settings; if the service is running it is restarted with the new
+configuration. “Show configuration” shows the files without changing anything.
+
+**Detections:** When the service detects a file, a message appears (tray or desktop)
+and – when moving – an entry in quarantine with origin and detection name, so the
+file can be restored in case of a false positive. The log is in
+`~/.local/share/virenscan/onaccess.log`.
+
+**Good to know:**
+
+- The service applies to the user who set it up (quarantine and log live in that
+  user's home folder).
+- **Blocking access** until the check is finished (“prevention”) is deliberately not a
+  checkbox: if the daemon fails, it can leave file access hanging. If you want it,
+  deliberately enter `OnAccessPrevention yes` in “Additional options” (depending on the
+  version, ClamAV requires a different kind of monitoring for it; see its
+  documentation).
+- Choose only folders where protection really matters. The whole home folder or
+  system folders slow the computer down noticeably.
+- With SELinux or AppArmor, access may be blocked; the diagnostics report (UPDATE tab)
+  then shows the service state, and the cause is in
+  `journalctl -u virenscanner-onaccess`.
 
 ## 13. ABOUT Tab
 
@@ -241,9 +383,11 @@ keywords.
 |---|---|
 | Configuration | `~/.config/virenscan/config.json` |
 | Whitelist | `~/.config/virenscan/whitelist.txt` |
-| Scan logs | `~/.local/share/virenscan_*.log` |
-| Quarantine (default) | `~/Downloads/infected_files/` |
+| Scan logs | `~/.local/share/virenscan_*.log` (scheduled scans: `virenscan_sched_*.log`) |
+| Quarantine (default) | `~/.local/share/virenscan/quarantine/` |
 | Autostart entry | `~/.config/autostart/linux-virenscanner.desktop` |
+| Real-time protection | `/etc/virenscanner/onaccess.conf`, `/etc/systemd/system/virenscanner-onaccess.service`, Log: `~/.local/share/virenscan/onaccess.log` |
+| Right-click menu | `~/.local/share/kio/servicemenus/virenscanner-scan.desktop` (Dolphin), `~/.local/share/nemo/actions/virenscanner.nemo_action`, `~/.local/share/nautilus/scripts/Scan with Virus Scanner`, `~/.config/caja/scripts/…` |
 | Scheduled scans (systemd) | `~/.config/systemd/user/virenscan-*.timer` / `.service` |
 | Language files | `virenscan_app/lang/de.json`, `en.json` |
 

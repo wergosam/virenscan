@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: Jürg Rechsteiner
 """Wiederverwendbare kleine Widgets."""
 from PyQt6.QtWidgets import QTextEdit
 from PyQt6.QtGui import QTextCursor
 
 from .i18n import tr
-from .theme import TERMINAL_NEUTRAL
+from . import theme as th
 
 
 class TerminalWidget(QTextEdit):
@@ -19,15 +21,15 @@ class TerminalWidget(QTextEdit):
         # immer englische Ausgaben liefert (OK/FOUND/ERROR), unsere eigenen
         # Statuszeilen aber je nach UI-Sprache Deutsch oder Englisch sind.
         if any(k in upper for k in ["FOUND","INFIZIERT","INFECTED","VIRUS"]):
-            color = "#b91c1c"
+            color = th.DANGER
         elif any(k in upper for k in ["ERROR","FEHLER","[!]"]):
-            color = "#92400e"
+            color = th.WARN
         elif any(k in upper for k in ["✓","CLEAN","SAUBER","UPDATED","OK"]):
-            color = "#166534"
+            color = th.OK_TEXT
         elif text.startswith("═") or text.startswith("─"):
-            color = "#166534"
+            color = th.OK_TEXT
         else:
-            color = TERMINAL_NEUTRAL
+            color = th.TERMINAL_NEUTRAL
 
         esc = (text.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;"))
         self.append(f'<span style="color:{color}">{esc}</span>')

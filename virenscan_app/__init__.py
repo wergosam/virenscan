@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: Jürg Rechsteiner
 """Linux Virenscanner – ClamAV-basierte PyQt6-GUI.
 
 Modulare Paketstruktur:
@@ -11,6 +13,8 @@ Modulare Paketstruktur:
     dialogs.py       – SetupDialog, UsbSelectDialog
     widgets.py      – TerminalWidget
     cache_defs.py   – Cache-Verzeichnis-Definitionen
+    quarantine.py   – Quarantäne (Metadaten, Rechte, Wiederherstellen)
+    diagnose.py     – Diagnose-Bericht
     ui/             – MainWindow + ein Mixin-Modul je Tab
 """
 

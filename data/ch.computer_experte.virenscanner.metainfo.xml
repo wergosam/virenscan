@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>ch.computer_experte.virenscanner</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Virenscanner</name>
+  <name xml:lang="en">Virus Scanner</name>
+  <summary>Dateien und Ordner mit ClamAV auf Viren prüfen</summary>
+  <summary xml:lang="en">Scan files and folders for viruses with ClamAV</summary>
+  <description>
+    <p>Grafische Oberfläche für ClamAV: Virensignaturen aktualisieren, Ordner, Downloads oder den ganzen Home-Ordner scannen, infizierte Dateien in eine geschützte Quarantäne verschieben und bei Fehlalarmen wiederherstellen.</p>
+    <p>Dazu gehören geplante Scans (systemd-Timer oder cron), eine Whitelist, die Bereinigung von Caches und ein Diagnose-Bericht für die Fehlersuche. Deutsch und Englisch.</p>
+  </description>
+  <description xml:lang="en">
+    <p>A graphical front end for ClamAV: update virus signatures, scan folders, downloads or your whole home folder, move infected files into a protected quarantine and restore them in case of false positives.</p>
+    <p>It also offers scheduled scans (systemd timers or cron), a whitelist, cache cleaning and a diagnostics report for troubleshooting. German and English.</p>
+  </description>
+  <launchable type="desktop-id">virenscanner.desktop</launchable>
+  <url type="homepage">https://computer-experte.ch</url>
+  <developer_name>Jürg Rechsteiner</developer_name>
+  <provides>
+    <binary>virenscanner</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+</component>

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: Jürg Rechsteiner
 """Tab SCAN: Scan-Ziel-Auswahl, Scan-Kommando-Bau und der komplette Scan-Motor
 (Worker-Start/-Stop, Fortschritt, Zusammenfassung), da diese Logik eng mit
 den Scan-Aktionen dieses Tabs verzahnt ist."""
@@ -16,15 +18,19 @@ from PyQt6.QtWidgets import (
 )
 
 from ..i18n import tr
-from ..theme import TEXT2
+from .. import theme as th
 from ..icons import folder_icon_base64, apply_browse_icon
 from ..system_utils import (
     _sudo, _needs_sudo, _notify, _validate_path, _check_symlink,
-    _io_nice_prefix, _static_exclude_flags, _last_scan_mtime,
+    _io_nice_prefix, _last_scan_mtime, _last_scan_log,
 )
-from ..system_utils import _parse_scan_summary
+from ..system_utils import _parse_scan_summary, _exclude_subtree_regex
+from ..quarantine import QuarantineStore, ensure_dir, parse_found, parse_moved
+from ..exclusions import exclude_flags
+from ..scan_result import build_result, notification
+from ..window_state import SCAN_TAB, INFECTED_TAB
 from ..workers import WorkerThread, ParallelScanWorker
-from ..dialogs import UsbSelectDialog
+from ..dialogs import UsbSelectDialog, ScanSummaryDialog
 
 
 class ScanTabMixin:
@@ -50,19 +56,20 @@ class ScanTabMixin:
         right_col = QVBoxLayout(); right_col.setSpacing(6)
 
         scan_items = [
-            (tr("scan.btn_quick"),               self._scan_downloads),
-            (tr("scan.btn_downloads_desktop"),   self._scan_downloads_desktop),
-            (tr("scan.btn_documents"),           self._scan_documents),
-            (tr("scan.btn_incremental"),         self._scan_incremental),
-            (tr("scan.btn_home"),                self._scan_home),
-            (tr("scan.btn_recent"),              self._scan_recent),
-            (tr("scan.btn_executables"),         self._scan_executables),
-            (tr("scan.btn_single_file"),         self._scan_single_file),
-            (tr("scan.btn_usb"),                 self._scan_usb),
+            (tr("scan.btn_quick"),               self._scan_downloads, "tip.scan_quick"),
+            (tr("scan.btn_downloads_desktop"),   self._scan_downloads_desktop, "tip.scan_downloads_desktop"),
+            (tr("scan.btn_documents"),           self._scan_documents, "tip.scan_documents"),
+            (tr("scan.btn_incremental"),         self._scan_incremental, "tip.scan_incremental"),
+            (tr("scan.btn_home"),                self._scan_home, "tip.scan_home"),
+            (tr("scan.btn_recent"),              self._scan_recent, "tip.scan_recent"),
+            (tr("scan.btn_executables"),         self._scan_executables, "tip.scan_executables"),
+            (tr("scan.btn_single_file"),         self._scan_single_file, "tip.scan_single_file"),
+            (tr("scan.btn_usb"),                 self._scan_usb, "tip.scan_usb"),
         ]
-        for i, (label, slot) in enumerate(scan_items):
+        for i, (label, slot, tip) in enumerate(scan_items):
             btn = QPushButton(label)
             btn.setFixedHeight(38)
+            btn.setToolTip(tr(tip))
             btn.setStyleSheet("text-align: left; padding-left: 14px;")
             btn.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
             btn.clicked.connect(slot)
@@ -80,27 +87,31 @@ class ScanTabMixin:
         g2_lay = QVBoxLayout(grp2); g2_lay.setContentsMargins(10,14,10,10); g2_lay.setSpacing(6)
 
         # Ordner-Icon als Base64-PNG für inline HTML-Einbettung
-        _icon_b64 = folder_icon_base64("#4a6fa5", 18)
+        _icon_b64 = folder_icon_base64(th.ICON, 18)
         hint = QLabel(tr(
             "scan.custom_hint",
             icon=f"<img src='data:image/png;base64,{_icon_b64}' style='vertical-align:top;'>",
         ))
         hint.setWordWrap(True)
-        hint.setStyleSheet(f"color:{TEXT2}; font-size:12px;")
+        hint.setStyleSheet(f"color:{th.TEXT2}; font-size:12px;")
         g2_lay.addWidget(hint)
 
         path_row = QHBoxLayout()
         self.custom_path = QLineEdit(); self.custom_path.setPlaceholderText(tr("scan.custom_placeholder"))
         self.custom_path.setText(str(Path.home()))
         self.custom_path.returnPressed.connect(self._scan_custom)
+        self.custom_path.setToolTip(tr("tip.custom_path"))
         bb = QPushButton(); bb.setObjectName("browse"); bb.setFixedSize(44, 44); bb.clicked.connect(self._browse_path)
         apply_browse_icon(bb, icon_size=35)
+        bb.setToolTip(tr("tip.browse_folder"))
         sb = QPushButton(tr("scan.btn_scan")); sb.setObjectName("accent"); sb.setFixedWidth(110)
         sb.clicked.connect(self._scan_custom)
+        sb.setToolTip(tr("tip.custom_scan"))
         path_row.addWidget(self.custom_path); path_row.addWidget(bb); path_row.addWidget(sb)
         g2_lay.addLayout(path_row)
         self._scan_buttons.append(sb)
         lay.addWidget(grp2)
+        lay.addStretch(1)      # überschüssige Höhe bleibt leer statt die Gruppen aufzublähen
         return w
 
     def _browse_path(self):
@@ -120,9 +131,10 @@ class ScanTabMixin:
 
     # ── Validierung ────────────────────────────────────────────
 
-    def _validate_scan_path(self, raw: str) -> Path | None:
-        """Pfad-Injection-Schutz + Symlink-Check."""
-        p = _validate_path(raw, allow_outside_home=False)
+    def _validate_scan_path(self, raw: str, allow_outside: bool = False) -> Path | None:
+        """Pfad-Injection-Schutz + Symlink-Check. ``allow_outside`` nur für Pfade, die der
+        Benutzer ausdrücklich übergeben hat (Dateimanager/Kommandozeile)."""
+        p = _validate_path(raw, allow_outside_home=allow_outside)
         if p is None:
             self.terminal.append_line(tr("scan.err_invalid_path", path=raw))
             return None
@@ -168,7 +180,7 @@ class ScanTabMixin:
 
         # infected_dir wird ohne sudo als normaler User angelegt
         try:
-            Path(self.infected_dir).mkdir(parents=True, exist_ok=True)
+            ensure_dir(Path(self.infected_dir))
         except Exception as ex:
             self.terminal.append_line(tr("scan.err_infected_dir_create", error=ex))
         self.terminal.append_line("")
@@ -186,6 +198,7 @@ class ScanTabMixin:
         self._worker_mode = mode
         self._terminal_buffer.clear()
         self._scan_start = datetime.now()
+        self._scan_label = label
 
         self.worker = WorkerThread(cmd, total_files=total)
         self.worker.output_line.connect(self._on_terminal_line)
@@ -206,7 +219,7 @@ class ScanTabMixin:
         if not self._validate_infected_dir():
             return
         try:
-            Path(self.infected_dir).mkdir(parents=True, exist_ok=True)
+            ensure_dir(Path(self.infected_dir))
         except Exception:
             pass
 
@@ -225,6 +238,7 @@ class ScanTabMixin:
         self._worker_mode = "scan"
         self._terminal_buffer.clear()
         self._scan_start = datetime.now()
+        self._scan_label = label
 
         self.worker = ParallelScanWorker(subtasks, total_files=total)
         self.worker.output_line.connect(self._on_terminal_line)
@@ -241,12 +255,51 @@ class ScanTabMixin:
     def _on_terminal_line(self, line: str):
         self._terminal_buffer.append(line)
         self.terminal.append_line(line)
+        self._track_quarantine(line)
+        if "no authentication agent" in line.lower() and not self.__dict__.get("_polkit_hint_shown"):
+            self.__dict__["_polkit_hint_shown"] = True
+            self.terminal.append_line(tr("scan.hint_no_polkit_agent"))
+
+    def _track_quarantine(self, line: str):
+        """Merkt sich Herkunft und Erkennungsname jeder in die Quarantäne
+        verschobenen Datei (für Wiederherstellen bei Fehlalarmen)."""
+        pending = self.__dict__.setdefault("_pending_found", {})
+        found = parse_found(line)
+        if found:
+            pending[found[0]] = found[1]
+            return
+        moved = parse_moved(line)
+        if moved:
+            original, dest = moved
+            try:
+                QuarantineStore(self.infected_dir).record(original, pending.pop(original, "?"), dest)
+            except Exception as ex:
+                self.terminal.append_line(tr("quarantine.record_error", error=ex))
+
+    def _quarantine_exclude_flags(self) -> list[str]:
+        """Die Quarantäne selbst wird nie gescannt (sonst würden Funde immer wieder gemeldet)."""
+        try:
+            qdir = str(Path(self.infected_dir).resolve())
+        except OSError:
+            qdir = self.infected_dir
+        return [f"--exclude-dir={_exclude_subtree_regex(qdir)}"]
+
+    def _without_quarantine(self, files: list[str]) -> list[str]:
+        """Entfernt Pfade, die in der Quarantäne liegen, aus einer Dateiliste."""
+        try:
+            q = Path(self.infected_dir).resolve()
+        except OSError:
+            return files
+        prefix = str(q) + os.sep
+        return [f for f in files if not (f == str(q) or f.startswith(prefix))]
 
     def _on_worker_done(self, returncode: int):
         self._prog_widget.setVisible(False); self.progress.setRange(0, 10000)
         self.progress.setValue(0); self.lbl_pct.setText(""); self.btn_stop.setEnabled(False)
         self._set_scan_buttons_enabled(True)
         self.worker = None   # Freigeben für den nächsten Scan
+        self.__dict__["_pending_found"] = {}
+        self.__dict__["_polkit_hint_shown"] = False
 
         # Scanzeit
         elapsed_str = ""
@@ -263,14 +316,15 @@ class ScanTabMixin:
                 self.lbl_state.setText(tr("update.state_current")); self.lbl_state.setObjectName("status_ok")
                 self._check_signature_age()
                 if self.config.get("notify_on_done", True):
-                    _notify(tr("update.notify_update_title"), tr("update.notify_update_body"), "security-high")
+                    self._show_notification(tr("update.notify_update_title"), tr("update.notify_update_body"), "info")
             else:
                 self.terminal.append_line(tr("scan.state_finished_code", code=returncode))
                 self.lbl_state.setText(tr("scan.state_error")); self.lbl_state.setObjectName("status_err")
         else:
             # Zusammenfassung parsen
-            full_text = "\n".join(self._terminal_buffer)
-            summary   = _parse_scan_summary(full_text)
+            seconds = (datetime.now() - self._scan_start).total_seconds() if self._scan_start else 0
+            result  = build_result(getattr(self, "_scan_label", ""), returncode, list(self._terminal_buffer), seconds)
+            summary = {"scanned": result.scanned, "infected": result.infected, "errors": result.errors}
 
             self.terminal.append_line("")
             self.terminal.append_line("─" * 60)
@@ -285,22 +339,35 @@ class ScanTabMixin:
             if returncode == 0:
                 self.terminal.append_line(tr("scan.clean_done"))
                 self.lbl_state.setText(tr("scan.state_clean")); self.lbl_state.setObjectName("status_ok")
-                if self.config.get("notify_on_done", True):
-                    _notify(tr("scan.notify_done_title"), tr("scan.notify_done_body", duration=elapsed_str), "security-high")
+                self._notify_result(result)
             elif returncode == 1:
                 cnt = summary["infected"] or "?"
                 self.terminal.append_line(tr("scan.infected_found", count=cnt))
                 self.lbl_state.setText(tr("scan.state_infected")); self.lbl_state.setObjectName("status_err")
-                if self.config.get("notify_on_done", True):
-                    _notify(tr("scan.notify_infected_title"), tr("scan.notify_infected_body", count=cnt), "dialog-warning")
-                # Quarantäne-Tab aktualisieren
+                self._notify_result(result)
+                # Quarantäne-Tab aktualisieren, Ergebnis mit den Funden anzeigen
                 QTimer.singleShot(500, self._refresh_infected_list)
+                QTimer.singleShot(300, lambda r=result: self._show_scan_summary(r))
             else:
                 self.terminal.append_line(tr("scan.state_finished_code", code=returncode))
                 self.lbl_state.setText(tr("scan.state_done")); self.lbl_state.setObjectName("status_warn")
+                self._notify_result(result)
 
             # History aktualisieren
             QTimer.singleShot(1000, self._refresh_history)
+
+    def _notify_result(self, result):
+        """Meldung nach dem Scan (Tray bzw. Desktop), wenn in den Einstellungen aktiviert."""
+        if self.config.get("notify_on_done", True):
+            title, body, level = notification(result, tr)
+            self._show_notification(title, body, level)
+
+    def _show_scan_summary(self, result):
+        """Nicht blockierendes Fenster mit den Funden; Knopf springt in die Quarantäne."""
+        dlg = ScanSummaryDialog(result, self)
+        dlg.open_quarantine.connect(lambda: self.tabs.setCurrentIndex(INFECTED_TAB))
+        self._summary_dialog = dlg                  # Referenz halten
+        dlg.show()
 
     def _stop_worker(self):
         if self.worker and self.worker.isRunning():
@@ -335,7 +402,7 @@ class ScanTabMixin:
         logfile.parent.mkdir(parents=True, exist_ok=True)
 
         try:
-            Path(self.infected_dir).mkdir(parents=True, exist_ok=True)
+            ensure_dir(Path(self.infected_dir))
         except Exception:
             pass
 
@@ -344,17 +411,26 @@ class ScanTabMixin:
         sudo_prefix = [_sudo()] if use_sudo else []
         prefix = io_prefix + sudo_prefix
 
-        if use_sudo and self.scanner_cmd == "clamdscan":
-            # Daemon-Modus: multiscan nutzt interne Parallelität
+        whitelist = self._whitelist_flags()
+        use_daemon = use_sudo and self.scanner_cmd == "clamdscan"
+        if use_daemon and whitelist:
+            # clamdscan kennt keine --exclude-dir/--exclude Optionen: die Whitelist
+            # würde ignoriert. Dann lieber clamscan verwenden.
+            self.terminal.append_line(tr("scan.whitelist_no_daemon"))
+            use_daemon = False
+
+        if use_daemon:
+            # Daemon-Modus: multiscan nutzt interne Parallelität; Ausschluss-Flags
+            # werden nicht übergeben (clamdscan würde sie nicht verstehen).
             cmd = prefix + ["clamdscan", "--multiscan",
                             f"--move={self.infected_dir}", f"--log={logfile}"]
         else:
             cmd = prefix + ["clamscan", "-r",
                             f"--move={self.infected_dir}", f"--log={logfile}"]
-
-        # Statische Ausschlüsse + Whitelist
-        cmd += _static_exclude_flags()
-        cmd += self._whitelist_flags()
+            # Statische Ausschlüsse + Whitelist + Quarantäne
+            cmd += exclude_flags(self.config)
+            cmd += self._quarantine_exclude_flags()
+            cmd += whitelist
 
         if extra_flags: cmd += extra_flags
         if paths:       cmd += paths
@@ -366,6 +442,32 @@ class ScanTabMixin:
         if validated is None: return
         cmd = self._build_scan_cmd(paths=[str(validated)])
         self._run_command(cmd, label or f"Scan: {validated}", scan_paths=[str(validated)])
+
+    def _scan_given_paths(self, paths: list[str]):
+        """Scannt ausdrücklich übergebene Pfade (Dateien und Ordner, auch ausserhalb von Home)."""
+        validated: list[str] = []
+        for raw in paths:
+            p = self._validate_scan_path(raw, allow_outside=True)
+            if p is None:
+                return
+            validated.append(str(p))
+        if not validated or not self._validate_infected_dir():
+            return
+        label = (tr("scan.label_custom", path=validated[0]) if len(validated) == 1
+                 else tr("scan.label_selection", count=len(validated)))
+        self._run_command(self._build_scan_cmd(paths=validated), label, scan_paths=validated)
+
+    def apply_cli_request(self, request):
+        """Von der Kommandozeile bzw. dem Dateimanager-Menü: SCAN-Tab öffnen, Fehler
+        anzeigen, den Pfad eintragen und bei --scan sofort scannen."""
+        self.tabs.setCurrentIndex(SCAN_TAB)
+        for key, arg in request.errors:
+            self.terminal.append_line(tr(key, path=arg))
+        if not request.paths:
+            return
+        self.custom_path.setText(request.paths[0])
+        if request.scan:
+            self._scan_given_paths(request.paths)
 
     # ── Scan-Aktionen ────────────────────────────────────────
 
@@ -415,7 +517,7 @@ class ScanTabMixin:
         logfile_base = home / ".local/share"
         logfile_base.mkdir(parents=True, exist_ok=True)
 
-        static_excl = _static_exclude_flags()
+        static_excl = exclude_flags(self.config) + self._quarantine_exclude_flags()
         whitelist   = self._whitelist_flags()
         io_prefix   = _io_nice_prefix()
         infected    = self.infected_dir
@@ -437,6 +539,7 @@ class ScanTabMixin:
         files = [f for f in subprocess.run(
             ["find", home, "-type","f","-mtime","-7"],
             capture_output=True, text=True).stdout.strip().split("\n") if f]
+        files = self._without_quarantine(files)
         if not files:
             self.terminal.append_line(tr("scan.err_no_recent_files")); return
         tmp = None
@@ -471,7 +574,7 @@ class ScanTabMixin:
         r2 = subprocess.run(["find",home,"-type","f","-perm","/111"],
                             capture_output=True, text=True)
         files += [f for f in r2.stdout.strip().split("\n") if f]
-        files = list(dict.fromkeys(files))
+        files = self._without_quarantine(list(dict.fromkeys(files)))
         if not files:
             self.terminal.append_line(tr("scan.err_no_executables")); return
         tmp = None
@@ -511,11 +614,7 @@ class ScanTabMixin:
 
         # Dateien neuer als letzter Scan via find
         result = subprocess.run(
-            ["find", home, "-type", "f",
-             "-newer", str(sorted(
-                 (Path.home()/".local/share").glob("virenscan_*.log"),
-                 reverse=True)[0])
-            ],
+            ["find", home, "-type", "f", "-newer", str(_last_scan_log())],
             capture_output=True, text=True
         )
         files = [f for f in result.stdout.strip().splitlines()
@@ -538,7 +637,7 @@ class ScanTabMixin:
         cmd = (_io_nice_prefix() +
                ["clamscan", f"--file-list={tmp.name}",
                 f"--move={self.infected_dir}", f"--log={logfile}"] +
-               _static_exclude_flags() + self._whitelist_flags())
+               exclude_flags(self.config) + self._whitelist_flags())
         self._run_command(cmd, tr("scan.label_incremental", count=len(files)),
                           scan_paths=files)
 

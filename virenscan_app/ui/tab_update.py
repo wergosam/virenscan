@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: Jürg Rechsteiner
 """Tab UPDATE: Virensignaturen, ClamAV-Daemon, Autostart, Installationsprüfung."""
 import shutil
 import sys
@@ -12,10 +14,18 @@ from PyQt6.QtWidgets import (
 )
 
 from ..i18n import tr
-from ..theme import TEXT3, BG3, BORDER
-from ..distro import check_tools, detect_distro, PACKAGES, TOOL_LABELS
-from ..system_utils import _sudo, _signature_age_days, _check_clamd_running, _start_clamd
-from ..workers import WorkerThread
+from .. import theme as th
+from ..distro import (
+    check_tools, detect_distro, PACKAGES, TOOL_LABELS,
+    split_missing_packages, build_install_argv,
+)
+from ..system_utils import (
+    _sudo, _signature_age_days, _check_clamd_running, _start_clamd, _desktop_exec_quote,
+    _first_existing, _conf_has_example, _clamav_db_dir, _active_unit, _freshclam_script,
+    FRESHCLAM_CONF_PATHS,
+)
+from ..workers import WorkerThread, DiagnoseWorker
+from ..dialogs import DiagnoseDialog
 
 
 class UpdateTabMixin:
@@ -39,9 +49,11 @@ class UpdateTabMixin:
         info = QLabel(tr("update.sig_info"))
         info.setStyleSheet("font-size:12px;"); info.setWordWrap(True); gl.addWidget(info)
         self.lbl_sig_age = QLabel(""); self.lbl_sig_age.setWordWrap(True)
+        self.lbl_sig_age.setToolTip(tr("tip.sig_age"))
         self.lbl_sig_age.setStyleSheet("font-size:12px;"); gl.addWidget(self.lbl_sig_age)
         ub = QPushButton(tr("update.btn_freshclam"))
         ub.setObjectName("update"); ub.clicked.connect(self._run_freshclam)
+        ub.setToolTip(tr("tip.freshclam"))
         gl.addWidget(ub); left_col.addWidget(grp)
 
         # ── CLAMAV DAEMON ──────────────────────────────────────
@@ -49,14 +61,17 @@ class UpdateTabMixin:
         gd = QVBoxLayout(grp_daemon); gd.setContentsMargins(10,16,10,10)
         self.lbl_daemon = QLabel(tr("update.daemon_checking"))
         self.lbl_daemon.setStyleSheet("font-size:12px;")
+        self.lbl_daemon.setToolTip(tr("tip.daemon_status"))
         gd.addWidget(self.lbl_daemon)
         dr = QHBoxLayout()
         check_btn = QPushButton(tr("update.btn_check_daemon"))
         check_btn.clicked.connect(self._check_clamd_status)
+        check_btn.setToolTip(tr("tip.daemon_check"))
         start_btn = QPushButton(tr("update.btn_start_daemon"))
         start_btn.clicked.connect(self._start_clamd_ui)
+        start_btn.setToolTip(tr("tip.daemon_start"))
         dr.addWidget(check_btn); dr.addWidget(start_btn); dr.addStretch()
-        gd.addLayout(dr); right_col.addWidget(grp_daemon)
+        gd.addLayout(dr); left_col.addWidget(grp_daemon)
 
         # ── AUTOSTART ──────────────────────────────────────────
         grp3 = QGroupBox(tr("update.autostart_group"))
@@ -65,7 +80,19 @@ class UpdateTabMixin:
         ai.setStyleSheet("font-size:12px;"); ai.setWordWrap(True); g3.addWidget(ai)
         ab = QPushButton(tr("update.btn_autostart"))
         ab.clicked.connect(self._create_autostart); g3.addWidget(ab)
+        ab.setToolTip(tr("tip.autostart"))
         right_col.addWidget(grp3)
+
+        # ── DIAGNOSE ───────────────────────────────────────────
+        grp_diag = QGroupBox(tr("update.diag_group"))
+        gdg = QVBoxLayout(grp_diag); gdg.setContentsMargins(10,16,10,10)
+        di = QLabel(tr("update.diag_info"))
+        di.setStyleSheet("font-size:12px;"); di.setWordWrap(True); gdg.addWidget(di)
+        self.btn_diag = QPushButton(tr("update.btn_diag"))
+        self.btn_diag.clicked.connect(self._show_diagnostics)
+        self.btn_diag.setToolTip(tr("tip.diag"))
+        gdg.addWidget(self.btn_diag)
+        right_col.addWidget(grp_diag)
 
         right_col.addStretch(); left_col.addStretch()
         cols.addLayout(left_col, stretch=1)
@@ -77,7 +104,7 @@ class UpdateTabMixin:
         g2 = QVBoxLayout(grp2); g2.setContentsMargins(10,16,10,10); g2.setSpacing(6)
 
         hint = QLabel(tr("update.install_hint"))
-        hint.setStyleSheet(f"font-size:11px; color:{TEXT3}; background:{BG3}; "
+        hint.setStyleSheet(f"font-size:11px; color:{th.TEXT3}; background:{th.BG3}; "
                            f"border-radius:5px; padding:6px 10px;")
         hint.setWordWrap(True); g2.addWidget(hint)
 
@@ -109,7 +136,7 @@ class UpdateTabMixin:
                 (tr("update.col_version"),  60, Qt.AlignmentFlag.AlignCenter),
             ]:
                 lbl = QLabel(f"<b>{txt}</b>")
-                lbl.setStyleSheet("font-size:10px; color:#666; padding:2px 4px;")
+                lbl.setStyleSheet(f"font-size:10px; color:{th.MUTED}; padding:2px 4px;")
                 lbl.setAlignment(align)
                 lbl.setFixedWidth(w_px)
                 hdr.addWidget(lbl)
@@ -117,15 +144,15 @@ class UpdateTabMixin:
             col.addLayout(hdr)
 
             sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
-            sep.setStyleSheet("color:#333;"); col.addWidget(sep)
+            sep.setStyleSheet(f"color:{th.BORDER};"); col.addWidget(sep)
 
             for grp_key in group_names:
                 items = by_group.get(grp_key, [])
                 if not items: continue
 
                 gh = QLabel(f"  {tr(f'group.{grp_key}').upper()}")
-                gh.setStyleSheet("font-size:10px; font-weight:bold; color:#555; "
-                                 "background:#1e1e1e; padding:2px 6px;")
+                gh.setStyleSheet(f"font-size:10px; font-weight:bold; color:{th.PILL_HEAD_FG}; "
+                                 f"background:{th.PILL_BG}; padding:2px 6px;")
                 col.addWidget(gh)
 
                 for key, info_dict in items:
@@ -135,22 +162,25 @@ class UpdateTabMixin:
                     lbl_name = QLabel(info_dict["name"])
                     lbl_name.setStyleSheet("font-size:11px; font-weight:bold;")
                     lbl_name.setFixedWidth(170)
+                    lbl_name.setToolTip(tr("tip.tool_name", desc=info_dict["desc"]))
                     lbl_desc = QLabel(info_dict["desc"])
-                    lbl_desc.setStyleSheet("font-size:9px; color:#666;")
+                    lbl_desc.setStyleSheet(f"font-size:9px; color:{th.MUTED};")
                     lbl_desc.setFixedWidth(170)
                     nc.addWidget(lbl_name); nc.addWidget(lbl_desc)
                     row.addLayout(nc)
 
                     lbl_status = QLabel()
                     lbl_status.setFixedWidth(85)
+                    lbl_status.setToolTip(tr("tip.tool_status", name=info_dict["name"]))
                     lbl_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
                     lbl_status.setStyleSheet("font-size:10px; border-radius:4px; padding:1px 4px;")
                     row.addWidget(lbl_status)
 
                     lbl_ver = QLabel("…")
                     lbl_ver.setFixedWidth(55)
+                    lbl_ver.setToolTip(tr("tip.tool_version", name=info_dict["name"]))
                     lbl_ver.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                    lbl_ver.setStyleSheet("font-size:10px; color:#888;")
+                    lbl_ver.setStyleSheet(f"font-size:10px; color:{th.MUTED};")
                     row.addWidget(lbl_ver)
 
                     btn_repair = QPushButton(tr("update.btn_repair"))
@@ -173,22 +203,24 @@ class UpdateTabMixin:
         tool_cols.addLayout(_build_tool_column(left_groups), stretch=1)
 
         vdiv = QFrame(); vdiv.setFrameShape(QFrame.Shape.VLine)
-        vdiv.setStyleSheet(f"color:{BORDER};"); tool_cols.addWidget(vdiv)
+        vdiv.setStyleSheet(f"color:{th.BORDER};"); tool_cols.addWidget(vdiv)
 
         tool_cols.addLayout(_build_tool_column(right_groups), stretch=1)
         g2.addLayout(tool_cols)
 
         sep2 = QFrame(); sep2.setFrameShape(QFrame.Shape.HLine)
-        sep2.setStyleSheet("color:#333;"); g2.addWidget(sep2)
+        sep2.setStyleSheet(f"color:{th.BORDER};"); g2.addWidget(sep2)
 
         self.lbl_install_summary = QLabel("")
         self.lbl_install_summary.setStyleSheet("font-size:12px;")
         self.lbl_install_summary.setWordWrap(True)
+        self.lbl_install_summary.setToolTip(tr("tip.install_summary"))
         g2.addWidget(self.lbl_install_summary)
 
         btn_row = QHBoxLayout()
         ref_btn = QPushButton(tr("update.btn_refresh_status"))
         ref_btn.clicked.connect(self._refresh_tool_status)
+        ref_btn.setToolTip(tr("tip.refresh_status"))
         btn_row.addWidget(ref_btn); btn_row.addStretch()
         g2.addLayout(btn_row)
         lay.addWidget(grp2)
@@ -211,12 +243,12 @@ class UpdateTabMixin:
             if info_dict["found"]:
                 lbl_status.setText(tr("update.status_present"))
                 lbl_status.setStyleSheet(
-                    "font-size:10px; border-radius:4px; padding:1px 4px;"
-                    "background:#1e3a1e; color:#4caf50;")
+                    f"font-size:10px; border-radius:4px; padding:1px 4px;"
+                    f"background:{th.PILL_OK_BG}; color:{th.PILL_OK_FG};")
                 if lbl_path is not None:
                     path_txt = info_dict["path"]
                     lbl_path.setText(path_txt)
-                    lbl_path.setStyleSheet("font-size:10px; color:#555;")
+                    lbl_path.setStyleSheet(f"font-size:10px; color:{th.TEXT3};")
                     lbl_path.setToolTip(path_txt)
                 ver = info_dict.get("version", "")
                 lbl_ver.setText(ver if ver else "—")
@@ -225,35 +257,35 @@ class UpdateTabMixin:
                 if info_dict["required"]:
                     lbl_status.setText(tr("update.status_missing"))
                     lbl_status.setStyleSheet(
-                        "font-size:10px; border-radius:4px; padding:1px 4px;"
-                        "background:#3a1e1e; color:#f44336;")
+                        f"font-size:10px; border-radius:4px; padding:1px 4px;"
+                        f"background:{th.PILL_ERR_BG}; color:{th.PILL_ERR_FG};")
                     missing_required += 1
                     btn_repair.setVisible(True)
                 else:
                     lbl_status.setText(tr("update.status_optional"))
                     lbl_status.setStyleSheet(
-                        "font-size:10px; border-radius:4px; padding:1px 4px;"
-                        "background:#2a2a1e; color:#ffc107;")
+                        f"font-size:10px; border-radius:4px; padding:1px 4px;"
+                        f"background:{th.PILL_WARN_BG}; color:{th.PILL_WARN_FG};")
                     missing_optional += 1
                     btn_repair.setVisible(True)
                 if lbl_path is not None:
                     lbl_path.setText(tr("update.path_not_found"))
-                    lbl_path.setStyleSheet("font-size:10px; color:#444;")
+                    lbl_path.setStyleSheet(f"font-size:10px; color:{th.TEXT3};")
                 lbl_ver.setText("—")
 
         total = len(status)
         found = sum(1 for v in status.values() if v["found"])
         if missing_required == 0 and missing_optional == 0:
             self.lbl_install_summary.setText(tr("update.summary_all_ok", total=total))
-            self.lbl_install_summary.setStyleSheet("font-size:12px; color:#4caf50;")
+            self.lbl_install_summary.setStyleSheet(f"font-size:12px; color:{th.SUM_OK};")
         elif missing_required == 0:
             self.lbl_install_summary.setText(tr(
                 "update.summary_required_ok", found=found, total=total, optional=missing_optional))
-            self.lbl_install_summary.setStyleSheet("font-size:12px; color:#ffc107;")
+            self.lbl_install_summary.setStyleSheet(f"font-size:12px; color:{th.SUM_WARN};")
         else:
             self.lbl_install_summary.setText(tr(
                 "update.summary_missing_required", missing=missing_required, found=found, total=total))
-            self.lbl_install_summary.setStyleSheet("font-size:12px; color:#f44336;")
+            self.lbl_install_summary.setStyleSheet(f"font-size:12px; color:{th.SUM_ERR};")
 
     # ── Status-Checks ────────────────────────────────────────
 
@@ -270,22 +302,22 @@ class UpdateTabMixin:
         warn = self.config.get("sig_warn_days", 3)
         if days is None:
             self.lbl_sig_age.setText(tr("update.sig_age_unknown"))
-            self.lbl_sig_age.setStyleSheet("font-size:12px; color:#92400e;")
+            self.lbl_sig_age.setStyleSheet(f"font-size:12px; color:{th.WARN};")
         elif days > warn:
             self.lbl_sig_age.setText(tr("update.sig_age_old", days=days))
-            self.lbl_sig_age.setStyleSheet("font-size:12px; color:#b91c1c; font-weight:bold;")
+            self.lbl_sig_age.setStyleSheet(f"font-size:12px; color:{th.DANGER}; font-weight:bold;")
         else:
             self.lbl_sig_age.setText(tr("update.sig_age_ok", days=days))
-            self.lbl_sig_age.setStyleSheet("font-size:12px; color:#16a34a;")
+            self.lbl_sig_age.setStyleSheet(f"font-size:12px; color:{th.OK};")
 
     def _check_clamd_status(self):
         running = _check_clamd_running()
         if running:
             self.lbl_daemon.setText(tr("update.daemon_running"))
-            self.lbl_daemon.setStyleSheet("font-size:12px; color:#16a34a;")
+            self.lbl_daemon.setStyleSheet(f"font-size:12px; color:{th.OK};")
         else:
             self.lbl_daemon.setText(tr("update.daemon_not_running"))
-            self.lbl_daemon.setStyleSheet("font-size:12px; color:#92400e;")
+            self.lbl_daemon.setStyleSheet(f"font-size:12px; color:{th.WARN};")
             if shutil.which("clamdscan"):
                 self.scanner_cmd = "clamscan"
 
@@ -303,9 +335,11 @@ class UpdateTabMixin:
         d = Path.home() / ".config" / "autostart"
         d.mkdir(parents=True, exist_ok=True)
         df = d / "linux-virenscanner.desktop"
-        content = (f"[Desktop Entry]\nType=Application\nName=Linux Virenscanner\n"
-                   f"Exec={sys.executable} {Path(sys.argv[0]).resolve()}\n"
-                   f"Icon=security-high\nComment=Linux Virenscanner mit ClamAV\n"
+        exec_line = " ".join(_desktop_exec_quote(a) for a in
+                             (sys.executable, str(Path(sys.argv[0]).resolve())))
+        content = (f"[Desktop Entry]\nType=Application\nName=Virenscanner\n"
+                   f"Exec={exec_line}\n"
+                   f"Icon=security-high\nComment=Virenscanner mit ClamAV\n"
                    f"Categories=System;Security;\nStartupNotify=false\n"
                    f"X-GNOME-Autostart-enabled=true\n")
         try:
@@ -323,8 +357,12 @@ class UpdateTabMixin:
         self.terminal.append_line("═" * 60)
         self.terminal.append_line(tr("update.freshclam_header"))
         self.terminal.append_line("═" * 60)
-        fix = "chown -R clamav:clamav /var/lib/clamav 2>/dev/null; freshclam"
-        cmd = [_sudo(), "sh", "-c", fix]
+        # Beispiel-Konfiguration noch aktiv? Dann verweigert freshclam den Start.
+        fconf = _first_existing(FRESHCLAM_CONF_PATHS)
+        if _conf_has_example(fconf):
+            self.terminal.append_line(tr("update.hint_example_conf", path=fconf))
+        script = _freshclam_script(_clamav_db_dir(), _active_unit(), _check_clamd_running())
+        cmd = [_sudo(), "sh", "-c", script]
         self._worker_mode = "update"
         self._terminal_buffer.clear()
         self._scan_start = datetime.now()
@@ -338,11 +376,27 @@ class UpdateTabMixin:
         self.lbl_state.setText(tr("scan.state_running")); self.lbl_state.setObjectName("status_warn")
         self._set_scan_buttons_enabled(False)
 
+    def _show_diagnostics(self):
+        """Sammelt den Diagnose-Bericht im Hintergrund und zeigt ihn dann an."""
+        if getattr(self, "_diag_worker", None) and self._diag_worker.isRunning():
+            return
+        self.btn_diag.setEnabled(False)
+        self.btn_diag.setText(tr("update.btn_diag_running"))
+        self._diag_worker = DiagnoseWorker(self.infected_dir)
+        self._diag_worker.done.connect(self._on_diagnostics_done)
+        self._diag_worker.start()
+
+    def _on_diagnostics_done(self, report: str):
+        self.btn_diag.setEnabled(True)
+        self.btn_diag.setText(tr("update.btn_diag"))
+        self._diag_dialog = DiagnoseDialog(report, self)
+        self._diag_dialog.exec()
+
     def _repair_tool(self, key: str):
         """Installiert/repariert ein einzelnes Tool per Paket-Manager."""
         distro = detect_distro()
         if not distro["detected"] or not distro["pm"]:
-            self.terminal.append_line(tr("update.distro_not_detected"))
+            self.terminal.append_line(distro.get("note") or tr("update.distro_not_detected"))
             return
         pkg_map = PACKAGES.get(distro["pm"], {})
         pkg = pkg_map.get(key)
@@ -350,7 +404,7 @@ class UpdateTabMixin:
             tool_info = TOOL_LABELS.get(key, {"cmd": ""})
             self.terminal.append_line(tr("update.no_package_known", key=key, cmd=tool_info.get("cmd", "")))
             return
-        cmd = [_sudo()] + distro["install_cmd"] + [pkg]
+        cmd = [_sudo()] + build_install_argv(distro, [pkg])
         self._run_command(cmd, tr("update.repair_label", pkg=pkg))
 
     def _install_tools(self):
@@ -359,11 +413,9 @@ class UpdateTabMixin:
         if not distro["detected"] or not distro["pm"]:
             note = distro.get("note") or tr("update.distro_not_detected")
             self.terminal.append_line(note); return
-        pkg_map = PACKAGES.get(distro["pm"], {})
-        status  = check_tools()
-        pkgs    = list({pkg_map[t] for t, info_dict in status.items()
-                        if not info_dict["found"] and pkg_map.get(t)})
+        required, optional = split_missing_packages(distro["pm"], check_tools())
+        pkgs = required + optional
         if not pkgs:
             self.terminal.append_line(tr("update.all_tools_installed")); return
-        cmd = [_sudo()] + distro["install_cmd"] + pkgs
+        cmd = [_sudo()] + build_install_argv(distro, required, optional)
         self._run_command(cmd, tr("update.install_label", pkgs=', '.join(pkgs)))

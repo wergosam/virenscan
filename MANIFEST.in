@@ -1,0 +1,4 @@
+include LICENSE README.md ANLEITUNG.md MANUAL.md Makefile virenscan.py
+include data/*
+recursive-include packaging *
+recursive-include tests *.py

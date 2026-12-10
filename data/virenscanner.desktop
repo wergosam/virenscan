@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Virenscanner
+Name[en]=Virus Scanner
+GenericName=Virenschutz
+GenericName[en]=Antivirus
+Comment=Dateien und Ordner mit ClamAV auf Viren prüfen
+Comment[en]=Scan files and folders for viruses with ClamAV
+Exec=virenscanner
+Icon=virenscanner
+Terminal=false
+Categories=System;Security;Qt;
+Keywords=antivirus;clamav;virus;malware;scan;virenscanner;viren;
+StartupNotify=true
+StartupWMClass=virenscanner

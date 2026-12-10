@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+# SPDX-FileCopyrightText: Jürg Rechsteiner
 """Tab VERLAUF: Anzeige, Auswahl und Löschung vergangener Scan-Logs."""
 from datetime import datetime
 from pathlib import Path
@@ -10,7 +12,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ..i18n import tr
-from ..theme import BG2, TEXT2, ACCENT, FONT
+from .. import theme as th
 
 
 class HistoryTabMixin:
@@ -24,6 +26,7 @@ class HistoryTabMixin:
         hr.addWidget(QLabel(tr("history.label")))
         hr.addStretch()
         ref_h = QPushButton(tr("history.btn_refresh")); ref_h.clicked.connect(self._refresh_history)
+        ref_h.setToolTip(tr("tip.history_refresh"))
         hr.addWidget(ref_h); lay.addLayout(hr)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
@@ -33,12 +36,14 @@ class HistoryTabMixin:
         self.history_list = QListWidget()
         self.history_list.setSelectionMode(QListWidget.SelectionMode.ExtendedSelection)
         self.history_list.itemSelectionChanged.connect(self._on_history_selection_changed)
+        self.history_list.setToolTip(tr("tip.history_list"))
         splitter.addWidget(self.history_list)
 
         self.history_view = QTextEdit(); self.history_view.setReadOnly(True)
+        self.history_view.setToolTip(tr("tip.history_view"))
         self.history_view.setStyleSheet(
-            f"background:{BG2}; color:{TEXT2}; font-size:11px; "
-            f"font-family:{FONT}; border-radius:6px; padding:8px;")
+            f"background:{th.BG2}; color:{th.TEXT2}; font-size:11px; "
+            f"font-family:{th.FONT}; border-radius:6px; padding:8px;")
         splitter.addWidget(self.history_view)
 
         splitter.setSizes([600, 400])   # oberer Teil grösser
@@ -48,7 +53,7 @@ class HistoryTabMixin:
         h_lay = QHBoxLayout(handle); h_lay.setContentsMargins(0,0,0,0)
         grip = QLabel("• • • • •")
         grip.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        grip.setStyleSheet(f"color:{ACCENT}; font-size:9px; letter-spacing:3px; background:transparent;")
+        grip.setStyleSheet(f"color:{th.ACCENT_FG}; font-size:9px; letter-spacing:3px; background:transparent;")
         h_lay.addWidget(grip)
         lay.addWidget(splitter, stretch=1)
 
@@ -59,6 +64,8 @@ class HistoryTabMixin:
         del_all_log_btn = QPushButton(tr("history.btn_delete_all"))
         del_all_log_btn.setObjectName("danger")
         del_all_log_btn.clicked.connect(self._delete_all_logs)
+        del_log_btn.setToolTip(tr("tip.history_delete_sel"))
+        del_all_log_btn.setToolTip(tr("tip.history_delete_all"))
         btn_row.addWidget(del_log_btn); btn_row.addWidget(del_all_log_btn); btn_row.addStretch()
         lay.addLayout(btn_row)
 

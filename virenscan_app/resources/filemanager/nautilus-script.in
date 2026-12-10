@@ -1,0 +1,10 @@
+#!/bin/sh
+# Nautilus-/Caja-Skript: ausgewählte Dateien und Ordner mit dem Virenscanner prüfen.
+# Entfernen: virenscanner --remove-integration
+paths=${NAUTILUS_SCRIPT_SELECTED_FILE_PATHS:-$CAJA_SCRIPT_SELECTED_FILE_PATHS}
+[ -n "$paths" ] || exit 0
+IFS='
+'
+set -f
+# shellcheck disable=SC2086
+exec @EXEC@ --scan -- $paths
