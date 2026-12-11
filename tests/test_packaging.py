@@ -143,7 +143,7 @@ class License(unittest.TestCase):
 
     @unittest.skipIf(tomllib is None, "tomllib erst ab Python 3.11")
     def test_pyproject_declares_the_same_license(self):
-        self.assertEqual(load_pyproject()["project"]["license"], {"text": self.SPDX})
+        self.assertEqual(load_pyproject()["project"]["license"], self.SPDX)
 
     def test_metainfo(self):
         root = ET.parse(ROOT / "data" / "ch.computer_experte.virenscanner.metainfo.xml").getroot()
@@ -174,7 +174,7 @@ class ArchPackage(unittest.TestCase):
         self.assertEqual(self.field("pkgver"), __version__)
 
     def test_name_and_license(self):
-        self.assertEqual(self.field("pkgname"), "virenscanner")
+        self.assertEqual(self.field("pkgname"), "virenscan")
         self.assertIn("GPL-3.0-only", self.text)
 
     def test_dependencies(self):
