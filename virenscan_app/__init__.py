@@ -18,7 +18,7 @@ Modulare Paketstruktur:
     ui/             – MainWindow + ein Mixin-Modul je Tab
 """
 
-__version__     = "2.0.0"
+__version__     = "2.0.1"
 __author__      = "Jürg Rechsteiner"
 __author_url__  = "https://computer-experte.ch"
 
